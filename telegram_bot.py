@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
 100 Colpi di Lima - Bot Telegram H24 & Notifiche Drop Istantanee
+Supporta utenti multipli e/o gruppi Telegram.
 Zero dipendenze esterne (solo libreria standard Python).
-Pronto per l'esecuzione in locale o in Cloud (Render.com, Railway, VPS).
 """
 
 import http.server
@@ -16,6 +16,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+from datetime import datetime, timezone, timedelta
 
 BASE_URL = "https://www.100colpidilima.com"
 CONFIG_FILE = os.path.join(os.path.dirname(__file__), "telegram_config.json")
@@ -27,10 +28,41 @@ HEADERS = {
 SSL_CTX = ssl.create_default_context()
 
 
+def get_italian_now():
+    """Restituisce la data e l'ora corrente nel fuso orario italiano (Europe/Rome), gestendo automaticamente ora solare/legale."""
+    try:
+        from zoneinfo import ZoneInfo
+        return datetime.now(ZoneInfo("Europe/Rome"))
+    except Exception:
+        pass
+    now_utc = datetime.now(timezone.utc)
+    year = now_utc.year
+    mar_last = max(d for d in range(25, 32) if datetime(year, 3, d).weekday() == 6)
+    dst_start = datetime(year, 3, mar_last, 1, 0, tzinfo=timezone.utc)
+    oct_last = max(d for d in range(25, 32) if datetime(year, 10, d).weekday() == 6)
+    dst_end = datetime(year, 10, oct_last, 1, 0, tzinfo=timezone.utc)
+    offset = timedelta(hours=2) if dst_start <= now_utc < dst_end else timedelta(hours=1)
+    return now_utc.astimezone(timezone(offset))
+
+
+def get_italian_time_str(fmt="%H:%M:%S"):
+    return get_italian_now().strftime(fmt)
+
+
+def parse_chat_ids(val):
+    """Accetta un intero, una stringa con virgole, o una lista di chat ID."""
+    if isinstance(val, list):
+        return [str(x).strip() for x in val if str(x).strip()]
+    if isinstance(val, (int, str)):
+        raw = str(val)
+        return [x.strip() for x in raw.split(",") if x.strip()]
+    return []
+
+
 def load_config():
     cfg = {
         "bot_token": os.environ.get("BOT_TOKEN", ""),
-        "chat_id": os.environ.get("CHAT_ID", ""),
+        "chat_ids": parse_chat_ids(os.environ.get("CHAT_ID") or os.environ.get("CHAT_IDS", "")),
         "check_interval_seconds": int(os.environ.get("CHECK_INTERVAL", "10")),
         "keywords": [],
     }
@@ -40,8 +72,9 @@ def load_config():
                 file_cfg = json.load(f)
                 if not cfg["bot_token"]:
                     cfg["bot_token"] = file_cfg.get("bot_token", "")
-                if not cfg["chat_id"]:
-                    cfg["chat_id"] = file_cfg.get("chat_id", "")
+                if not cfg["chat_ids"]:
+                    raw_id = file_cfg.get("chat_ids") or file_cfg.get("chat_id", "")
+                    cfg["chat_ids"] = parse_chat_ids(raw_id)
                 if "check_interval_seconds" in file_cfg and not os.environ.get("CHECK_INTERVAL"):
                     cfg["check_interval_seconds"] = file_cfg["check_interval_seconds"]
                 if "keywords" in file_cfg:
@@ -92,7 +125,7 @@ def send_tg_api(method, payload, bot_token):
         return {"ok": False, "error": str(e)}
 
 
-def send_alert(bot_token, chat_id, text, buttons=None, photo_url=None):
+def send_single_alert(bot_token, chat_id, text, buttons=None, photo_url=None):
     reply_markup = None
     if buttons:
         reply_markup = {"inline_keyboard": buttons}
@@ -120,6 +153,16 @@ def send_alert(bot_token, chat_id, text, buttons=None, photo_url=None):
     if reply_markup:
         payload["reply_markup"] = reply_markup
     send_tg_api("sendMessage", payload, bot_token)
+
+
+def broadcast_alert(bot_token, chat_ids, text, buttons=None, photo_url=None):
+    """Invia la notifica a tutti i destinatari configurati (utenti o gruppi)."""
+    for cid in chat_ids:
+        try:
+            send_single_alert(bot_token, cid, text, buttons, photo_url)
+            time.sleep(0.08)  # Breve pausa per rispetto dei rate-limit Telegram
+        except Exception:
+            pass
 
 
 def get_variant_stock(variant_id):
@@ -182,9 +225,11 @@ def fetch_all_products():
     return all_prods
 
 
-def handle_commands(bot_token, authorized_chat_id):
-    """Gestisce comandi interattivi inviati dall'utente via Telegram."""
+def handle_commands(bot_token, authorized_chat_ids):
+    """Gestisce comandi interattivi per tutti gli utenti autorizzati."""
     last_update_id = 0
+    auth_set = set(authorized_chat_ids)
+
     while True:
         try:
             url = f"https://api.telegram.org/bot{bot_token}/getUpdates?offset={last_update_id + 1}&timeout=20"
@@ -200,7 +245,7 @@ def handle_commands(bot_token, authorized_chat_id):
                         continue
 
                     chat_id = str(msg.get("chat", {}).get("id", ""))
-                    if authorized_chat_id and str(authorized_chat_id) != chat_id:
+                    if auth_set and chat_id not in auth_set:
                         continue
 
                     text = msg.get("text", "").strip()
@@ -208,26 +253,25 @@ def handle_commands(bot_token, authorized_chat_id):
                     if text.startswith("/start") or text.startswith("/aiuto"):
                         help_text = (
                             "👋 <b>Bot 100 Colpi di Lima H24 Attivo!</b>\n\n"
-                            "Ti avviserò in automatico con un messaggio appena viene caricato un nuovo prodotto o c'è un restock.\n\n"
+                            "Ti avviserò in tempo reale per ogni nuovo drop o restock.\n\n"
                             "<b>Comandi disponibili:</b>\n"
                             "• <code>/ultimi</code> — Mostra gli ultimi 5 prodotti caricati\n"
                             "• <code>/cerca &lt;nome&gt;</code> — Cerca prodotti (es. <code>/cerca fiber</code>)\n"
                             "• <code>/status</code> — Stato del radar H24\n"
                         )
-                        send_alert(bot_token, chat_id, help_text)
+                        send_single_alert(bot_token, chat_id, help_text)
 
                     elif text.startswith("/status"):
-                        send_alert(
+                        send_single_alert(
                             bot_token,
                             chat_id,
-                            "🟢 <b>Radar H24 Operativo!</b>\n"
-                            "Il bot sta controllando lo store continuamente in background.",
+                            f"🟢 <b>Radar H24 Operativo!</b>\nDestinatari attivi: {len(auth_set)} utente/i.",
                         )
 
                     elif text.startswith("/ultimi"):
                         prods = fetch_latest_products(limit=5)
                         if not prods:
-                            send_alert(bot_token, chat_id, "Errore nel recupero degli ultimi prodotti.")
+                            send_single_alert(bot_token, chat_id, "Errore nel recupero degli ultimi prodotti.")
                             continue
 
                         for p in prods:
@@ -250,13 +294,13 @@ def handle_commands(bot_token, authorized_chat_id):
                                 [{"text": "⚡ Compra Subito (Account)", "url": checkout_url}],
                                 [{"text": "🛒 Aggiungi al Carrello", "url": cart_url}],
                             ]
-                            send_alert(bot_token, chat_id, msg_text, buttons, img)
+                            send_single_alert(bot_token, chat_id, msg_text, buttons, img)
                             time.sleep(0.3)
 
                     elif text.startswith("/cerca"):
                         q = text.replace("/cerca", "").strip()
                         if not q:
-                            send_alert(bot_token, chat_id, "Uso: <code>/cerca nome_prodotto</code> (es. <code>/cerca fiber</code>)")
+                            send_single_alert(bot_token, chat_id, "Uso: <code>/cerca nome_prodotto</code> (es. <code>/cerca fiber</code>)")
                             continue
 
                         all_p = fetch_all_products()
@@ -270,7 +314,7 @@ def handle_commands(bot_token, authorized_chat_id):
                                     break
 
                         if not matches:
-                            send_alert(bot_token, chat_id, f"Nessun prodotto trovato per: <i>{q}</i>")
+                            send_single_alert(bot_token, chat_id, f"Nessun prodotto trovato per: <i>{q}</i>")
                             continue
 
                         for p in matches:
@@ -293,14 +337,14 @@ def handle_commands(bot_token, authorized_chat_id):
                                 [{"text": "⚡ Compra Subito (Account)", "url": checkout_url}],
                                 [{"text": "🛒 Aggiungi al Carrello", "url": cart_url}],
                             ]
-                            send_alert(bot_token, chat_id, msg_text, buttons, img)
+                            send_single_alert(bot_token, chat_id, msg_text, buttons, img)
                             time.sleep(0.3)
         except Exception:
             time.sleep(3)
 
 
-def monitor_loop(bot_token, chat_id, interval, keywords):
-    """Ciclo principale H24 per il monitoraggio dei drop e restock."""
+def monitor_loop(bot_token, chat_ids, interval, keywords):
+    """Ciclo principale H24 con broadcast a tutti i destinatari."""
     print(f"[*] Inizializzazione memoria prodotti dello store...")
     initial = fetch_all_products()
     known = {}
@@ -311,7 +355,8 @@ def monitor_loop(bot_token, chat_id, interval, keywords):
             "variants": {v["id"]: v.get("available", False) for v in p.get("variants", [])},
         }
 
-    print(f"[✓] {len(known)} prodotti registrati. Monitor H24 avviato (intervallo: {interval}s).")
+    print(f"[✓] {len(known)} prodotti registrati. Monitor H24 avviato.")
+    print(f"[*] Destinatari attivi: {chat_ids}")
 
     while True:
         try:
@@ -350,15 +395,15 @@ def monitor_loop(bot_token, chat_id, interval, keywords):
                                 f"📦 <b>{title}</b>\n"
                                 f"💶 Prezzo: <b>{v_price} €</b>\n"
                                 f"📊 Scorte iniziali: <b>{v_stock}</b>\n"
-                                f"📅 Rilevato alle: <b>{time.strftime('%H:%M:%S')}</b>\n"
+                                f"📅 Rilevato alle: <b>{get_italian_time_str('%H:%M:%S')}</b>\n"
                             )
                             buttons = [
                                 [{"text": "⚡ COMPRA SUBITO (ACCOUNT)", "url": checkout_url}],
                                 [{"text": "🛒 Aggiungi al Carrello", "url": cart_url}],
                                 [{"text": "🔗 Vedi sul Sito", "url": f"{BASE_URL}/products/{handle}"}],
                             ]
-                            print(f"[!] Drop rilevato: {title} ({v_stock}) -> Invio alert Telegram...")
-                            send_alert(bot_token, chat_id, text, buttons, img)
+                            print(f"[!] Drop rilevato: {title} ({v_stock}) -> Invio alert a {len(chat_ids)} destinatari...")
+                            broadcast_alert(bot_token, chat_ids, text, buttons, img)
 
                     # 2. RESTOCK
                     else:
@@ -380,13 +425,13 @@ def monitor_loop(bot_token, chat_id, interval, keywords):
                                         f"📦 <b>{title}</b> ({v.get('title')})\n"
                                         f"💶 Prezzo: <b>{v_price} €</b>\n"
                                         f"📊 Scorte ricaricate: <b>{v_stock}</b>\n"
-                                        f"📅 Rilevato alle: <b>{time.strftime('%H:%M:%S')}</b>\n"
+                                        f"📅 Rilevato alle: <b>{get_italian_time_str('%H:%M:%S')}</b>\n"
                                     )
                                     buttons = [
                                         [{"text": "⚡ COMPRA SUBITO (ACCOUNT)", "url": checkout_url}],
                                     ]
-                                    print(f"[!] Restock rilevato: {title} -> Invio alert...")
-                                    send_alert(bot_token, chat_id, text, buttons, img)
+                                    print(f"[!] Restock rilevato: {title} -> Invio alert a {len(chat_ids)} destinatari...")
+                                    broadcast_alert(bot_token, chat_ids, text, buttons, img)
                             else:
                                 stored_variants[v_id] = curr_avail
         except Exception:
@@ -397,30 +442,29 @@ def monitor_loop(bot_token, chat_id, interval, keywords):
 
 def main():
     print("=" * 60)
-    print("  100 Colpi di Lima - Bot Telegram H24 & Drop Notifier")
+    print("  100 Colpi di Lima - Bot Telegram H24 (Multi-Destinatario)")
     print("=" * 60)
 
     cfg = load_config()
 
-    if not cfg.get("bot_token") or not cfg.get("chat_id"):
+    if not cfg.get("bot_token") or not cfg.get("chat_ids"):
         print("\n[!] Configurazione Telegram mancante.")
         token = input("Inserisci il BOT TOKEN: ").strip()
-        chat_id = input("Inserisci il tuo CHAT ID: ").strip()
+        chat_id_input = input("Inserisci Chat ID (singolo o separati da virgola per più persone): ").strip()
 
-        if token and chat_id:
+        if token and chat_id_input:
             cfg["bot_token"] = token
-            cfg["chat_id"] = chat_id
+            cfg["chat_ids"] = parse_chat_ids(chat_id_input)
             save_config(cfg)
         else:
             print("[!] Configurazione annullata.")
             return
 
     bot_token = cfg["bot_token"]
-    chat_id = cfg["chat_id"]
+    chat_ids = cfg["chat_ids"]
     interval = max(3, cfg.get("check_interval_seconds", 10))
     keywords = cfg.get("keywords", [])
 
-    # Se in Cloud (Render.com) avvia il server health-check HTTP sulla porta assegnata
     render_port = os.environ.get("PORT")
     if render_port:
         port_num = int(render_port)
@@ -434,12 +478,13 @@ def main():
 
     bot_username = test_res.get("result", {}).get("username")
     print(f"[✓] Connesso con successo al Bot: @{bot_username}")
+    print(f"[*] Destinatari configurati ({len(chat_ids)}): {', '.join(chat_ids)}")
 
-    cmd_thread = threading.Thread(target=handle_commands, args=(bot_token, chat_id), daemon=True)
+    cmd_thread = threading.Thread(target=handle_commands, args=(bot_token, chat_ids), daemon=True)
     cmd_thread.start()
 
     try:
-        monitor_loop(bot_token, chat_id, interval, keywords)
+        monitor_loop(bot_token, chat_ids, interval, keywords)
     except KeyboardInterrupt:
         print("\n[*] Bot arrestato.")
 
