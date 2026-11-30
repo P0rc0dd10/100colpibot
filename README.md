@@ -1,82 +1,58 @@
-# 100 Colpi di Lima — Drop Monitor & Bot Telegram H24
+# 100 Colpi di Lima - Drop Monitor & Bot Telegram
 
-Bot Telegram e suite di monitoraggio ad alta velocità per **100colpidilima.com** (Shopify).  
-Permette di intercettare in tempo reale i nuovi rilasci (drop) e i restock, verificare le scorte esatte a magazzino e completare l'acquisto in un clic mantenendo il proprio account (punti fedeltà e indirizzi salvati).
+Monitor per controllare in tempo reale nuovi prodotti e restock su `100colpidilima.com`, con notifiche su Telegram e link diretti al carrello/checkout mantenendo attivo il proprio account (punti e indirizzi salvati).
 
-**Zero dipendenze esterne:** scritto interamente con la libreria standard di Python 3.
+Non usa librerie esterne, basta Python 3.
 
----
+## Cosa fa
 
-## ✨ Funzionalità Principali
+- Controlla periodicamente il catalogo tramite le API JSON di Shopify e manda un messaggio Telegram quando esce un prodotto nuovo o torna disponibile un articolo esaurito.
+- Stima la quantità disponibile in magazzino al momento del rilevamento.
+- Include i link diretti per aggiungere il prodotto al carrello o andare subito al checkout con la sessione già loggata nel browser.
+- Risponde in chat ai comandi `/ultimi`, `/cerca <nome>` e `/status`.
+- Supporta più destinatari (chat private o gruppi).
 
-* **Notifiche Telegram H24 in Tempo Reale:** invia un avviso push con foto, prezzo, scorte iniziali e orario italiano (`Europe/Rome`) appena esce un nuovo prodotto o torna disponibile un articolo esaurito.
-* **Checkout Diretto 1-Click (con Account):** i pulsanti sotto ogni messaggio (`Compra Subito` e `Aggiungi al Carrello`) usano l'endpoint `/cart/add` preservando la sessione loggata sul browser dello smartphone o del PC.
-* **Verifica Scorte Reali:** stima automaticamente i pezzi effettivamente caricati a magazzino al momento del drop.
-* **Comandi Interattivi in Chat:**
-  * `/ultimi` — mostra gli ultimi 5 prodotti caricati sullo store.
-  * `/cerca <nome>` — cerca prodotti nel catalogo direttamente da Telegram (es. `/cerca fiber`).
-  * `/status` — verifica lo stato operativo del monitor.
-* **Supporto Multi-Utente:** invia notifiche a più chat private contemporaneamente o a un gruppo Telegram.
-* **Strumenti Locali Inclusi:** dashboard web compatta (`fast_hub.py`), monitor PC con allarme sonoro (`drop_monitor.py`) e ricerca da terminale (`search_products.py`).
+Nel repository ci sono anche gli script per usarlo in locale da PC:
+- `fast_hub.py`: piccola web app locale con tabella prodotti, ricerca e controllo quantità.
+- `drop_monitor.py`: script da terminale con avviso sonoro e apertura automatica del browser.
+- `search_products.py`: ricerca veloce da riga di comando (con `--stock` per vedere i pezzi).
 
----
+## Setup su Render (H24)
 
-## 🚀 Come Usarlo (Cloud H24 Gratis su Render.com)
+1. Crea un bot con `@BotFather` su Telegram (`/newbot`), copia il token e premi Avvia nella chat del bot.
+2. Recupera il tuo Chat ID con `@userinfobot`.
+3. Collega questo repository (o un tuo fork) su Render come **Web Service** Python 3.
+4. Imposta come Start Command:
+   ```
+   python telegram_bot.py
+   ```
+5. Nelle Environment Variables di Render aggiungi:
+   - `BOT_TOKEN`: il token di BotFather
+   - `CHAT_ID`: il tuo ID (o più ID separati da virgola, es. `123456,789012`)
+   - `TZ`: `Europe/Rome`
+   - `CHECK_INTERVAL`: `10` (opzionale, secondi tra un controllo e l'altro)
 
-Il bot è pronto per girare 24 ore su 24 a costo zero su **Render.com** (include un mini server HTTP di health-check integrato).
+Il file `telegram_bot.py` apre automaticamente una porta HTTP per l'health-check di Render. Se usi il piano gratuito, puoi usare un servizio come UptimeRobot per fare un ping ogni 5 minuti sull'URL di Render ed evitare che vada in standby.
 
-### 1. Crea il tuo Bot su Telegram
-1. Scrivi a **`@BotFather`** su Telegram, invia `/newbot` e segui le istruzioni per ottenere il tuo **`BOT_TOKEN`**.
-2. Apri la chat con il bot appena creato e premi **AVVIA** (`/start`).
-3. Scrivi a **`@userinfobot`** per ottenere il tuo **`CHAT_ID`** numerico (puoi inserire più ID separati da virgola per notificare più persone).
+## Uso in locale
 
-### 2. Deploy su Render.com
-1. Fai un **Fork** di questo repository (o carica i file in un tuo repo).
-2. Su [Render.com](https://render.com/) crea un nuovo **Web Service** collegato al repository.
-3. Imposta:
-   * **Runtime:** `Python 3`
-   * **Start Command:** `python telegram_bot.py`
-   * **Instance Type:** `Free`
-4. Nella scheda **Environment**, aggiungi le seguenti variabili:
+Assicurati di avere Python 3 installato.
 
-| Key | Value |
-|---|---|
-| `BOT_TOKEN` | *Il token ottenuto da @BotFather* |
-| `CHAT_ID` | *Il tuo Chat ID (o più ID separati da `,`)* |
-| `TZ` | `Europe/Rome` |
-| `CHECK_INTERVAL` | `10` |
-
-5. *(Opzionale per mantenerlo sveglio H24)*: configura un monitor gratuito su [UptimeRobot](https://uptimerobot.com/) che faccia ping ogni 5 minuti all'URL assegnato da Render.
-
----
-
-## 💻 Avvio in Locale (Windows / Mac / Linux)
-
-Requisito unico: **Python 3**.
-
-### Bot Telegram da PC
+Per il bot Telegram:
 ```bash
 python telegram_bot.py
 ```
-Al primo avvio ti chiederà Token e Chat ID e li salverà in `telegram_config.json` (ignorato da `.gitignore` per non esporre le chiavi).
+Al primo avvio ti chiede token e chat ID e li salva in `telegram_config.json` (già escluso dal `.gitignore`).
 
-### Dashboard Web Locale
-Avvia il server locale ad alta densità (con ricerca istantanea e controllo scorte `Q.tà?`):
+Per l'interfaccia web locale:
 ```bash
 python fast_hub.py
 ```
-*(Su Windows puoi usare direttamente `AVVIA_DASHBOARD.bat`, `AVVIA_TELEGRAM_BOT.bat` o `AVVIA_MONITOR_DROP.bat`).*
 
-### Ricerca Veloce da Terminale (CLI)
+Per cercare da terminale:
 ```bash
-# Ultimi 15 prodotti pubblicati
-python search_products.py
-
-# Cerca per nome con verifica scorte esatte
-python search_products.py "fiber base" --stock
+python search_products.py "nome prodotto"
+python search_products.py "nome prodotto" --stock
 ```
 
----
-
-## 🔒 Sicurezza
-Non caricare mai su GitHub il file `telegram_config.json` con il tuo token personale. Usa sempre le **Environment Variables** quando deployi su servizi cloud.
+Su Windows puoi avviare gli script direttamente con i file `.bat` inclusi nella cartella.
